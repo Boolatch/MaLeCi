@@ -1,4 +1,5 @@
 import argparse
+from client.peer import Peer
 import socket
 import threading
 from pathlib import Path
@@ -8,17 +9,20 @@ from common.protocol import send_message, receive_message
 HOST='127.0.0.1'; PORT=65432
 ROOT=Path(__file__).resolve().parents[1]
 
-def listen_for_server(sock,channel,stop):
+def listen_for_server(sock,channel,stop,peer):
     try:
         while not stop.is_set():
             frame=receive_message(sock)
             if frame is None: break
             message=channel.open(frame)
             print(f'\n[Server] {message}',flush=True)
+            if message.get('type')=='session_started': peer.start(message['payload'])
+            if message.get('type') in ('session_ended','ended'): peer.end()
             if message.get('type')=='goodbye': break
     except Exception as exc: print(f'\n[!] Receive failed: {exc}')
     finally:
         stop.set()
+        peer.close()
         print('\n[*] Connection ended. Press Enter if prompted.')
 
 def command(text):
@@ -32,7 +36,7 @@ def command(text):
     if kind in ('users','end','quit') and len(parts)==1:
         return {'type':'disconnect' if kind=='quit' else kind,'payload':{}}
     if kind=='help':
-        print('users | chat USER | accept USER | reject USER | end | ping TEXT | quit'); return None
+        print('users | chat USER | accept USER | reject USER | say TEXT | end | ping TEXT | quit'); return None
     return {'type':'ping','payload':{'text':text[5:] if kind=='ping' and len(text)>4 else text}}
 
 def start_client(user):
@@ -44,20 +48,31 @@ def start_client(user):
             channel=client_auth(sock,user,key)
             sock.settimeout(None)
             print(f'[*] Authenticated as {user}; READY. Type help for commands.')
-            receiver=threading.Thread(target=listen_for_server,args=(sock,channel,stop),daemon=True); receiver.start()
+            send_lock=threading.Lock()
+            def control(message):
+                with send_lock: send_message(sock,channel.seal(message))
+            def failed(sid):
+                try: control({'type':'end','payload':{'session_id':sid}})
+                except Exception: stop.set()
+            peer=Peer(user,failed)
+            control({'type':'register_peer','payload':{'port':peer.port}})
+            receiver=threading.Thread(target=listen_for_server,args=(sock,channel,stop,peer),daemon=True); receiver.start()
             try:
                 while not stop.is_set():
                     try: text=input('Command: ')
                     except (EOFError,KeyboardInterrupt): text='quit'
                     if stop.is_set(): break
+                    if text.startswith('say '):
+                        peer.send(text[4:]); continue
                     message=command(text)
                     if message is None: continue
                     quitting=message['type']=='disconnect'
-                    send_message(sock,channel.seal(message))
+                    control(message)
                     if quitting:
                         stop.wait(3); break
             finally:
                 stop.set()
+                peer.close()
                 try: sock.shutdown(socket.SHUT_RDWR)
                 except OSError: pass
                 receiver.join(timeout=2)
