@@ -22,6 +22,8 @@ class CoordinationTests(unittest.TestCase):
                 a,b=socket.socketpair(); a.settimeout(5); sockets[u]=a
                 t=threading.Thread(target=s.handle_client,args=(b,('test',0),users)); t.start(); threads.append(t)
                 channels[u]=client_auth(a,u,keys[u])
+            for u in names:
+                send_message(sockets[u],channels[u].seal({'type':'register_peer','payload':{'port':12345}})); recv(u,'peer_registered')
             send('alice','users'); self.assertEqual(len(recv('alice','users')['users']),3)
             send('alice','chat','alice'); recv('alice','error')
             send('alice','chat','bob'); recv('alice','request_sent'); recv('bob','chat_request')
@@ -29,7 +31,7 @@ class CoordinationTests(unittest.TestCase):
             send('bob','accept','charlie'); recv('bob','error')
             send('bob','reject','alice'); recv('bob','request_rejected'); recv('alice','request_rejected')
             send('alice','chat','bob'); recv('alice','request_sent'); recv('bob','chat_request')
-            send('bob','accept','alice'); sid=recv('bob','session_started')['session_id']; self.assertEqual(sid,recv('alice','session_started')['session_id'])
+            send('bob','accept','alice'); ticket_b=recv('bob','session_started'); ticket_a=recv('alice','session_started'); sid=ticket_b['session_id']; self.assertEqual(sid,ticket_a['session_id']); self.assertEqual(ticket_b['role'],'responder'); self.assertEqual(ticket_a['role'],'initiator'); self.assertEqual(ticket_a['port'],12345)
             send('charlie','chat','dave'); recv('charlie','request_sent'); recv('dave','chat_request')
             send('dave','accept','charlie'); sid2=recv('dave','session_started')['session_id']; self.assertEqual(sid2,recv('charlie','session_started')['session_id']); self.assertNotEqual(sid,sid2)
             send('alice','users'); self.assertTrue(all(x['status']=='busy' for x in recv('alice','users')['users']))
