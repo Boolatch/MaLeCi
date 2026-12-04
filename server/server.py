@@ -11,9 +11,12 @@ def handle_client(sock,address,users):
     try:
         sock.settimeout(15)
         user,channel=server_auth(sock,users)
-        if not users.claim(user,sock):
-            send_message(sock,channel.seal({'type':'auth_error','message':'Account already connected'})); return
-        send_message(sock,channel.seal({'type':'auth_success','message':'Authenticated; READY'}))
+        with users.lock:
+            if user in users.active:
+                send_message(sock,channel.seal({'type':'auth_error','message':'Account already connected'})); return
+            send_message(sock,channel.seal({'type':'auth_success','message':'Authenticated; READY'}))
+            users.active[user]=sock
+            users.channels[user]=channel
         sock.settimeout(None)
         print(f'[+] {user} authenticated from {address}',flush=True)
         while server_running.is_set():
@@ -21,15 +24,16 @@ def handle_client(sock,address,users):
             if frame is None: break
             message=channel.open(frame)
             kind=message.get('type')
-            if kind=='ping': reply={'type':'pong','payload':message.get('payload',{})}
-            elif kind=='disconnect': reply={'type':'goodbye','payload':{'message':'Connection closing'}}
-            else: reply={'type':'error','payload':{'message':'Unsupported operation'}}
-            send_message(sock,channel.seal(reply))
-            if kind=='disconnect': break
+            if kind=='ping':
+                with users.lock: users.deliver(user, {'type':'pong','payload':message.get('payload',{})})
+            elif kind=='disconnect':
+                with users.lock: users.deliver(user, {'type':'goodbye','payload':{'message':'Connection closing'}})
+                break
+            else: users.dispatch(user,sock,message)
     except Exception as exc:
         print(f'[!] Rejected/closed {address}: {type(exc).__name__}',flush=True)
     finally:
-        if user is not None: users.release(user,sock)
+        if user is not None: users.disconnect(user,sock)
         with clients_lock: active_clients.discard(sock)
         try: sock.shutdown(socket.SHUT_RDWR)
         except OSError: pass

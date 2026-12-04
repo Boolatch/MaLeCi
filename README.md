@@ -42,3 +42,18 @@ Tests exercise the real server handler over socket pairs: two users, valid login
 ## Limitations and next steps
 
 This is an educational protocol, not production cryptography. The proposal assumes the legitimate server; no independent server identity verification is implemented, so server impersonation remains possible. Handshake sockets have a 15-second per-operation timeout; authenticated idle sockets have no timeout or heartbeat. Blocking console input may require Enter after a remote disconnect. Invalid frames close the connection; pre-auth failures generally close without detailed client errors. No resource-exhaustion hardening or formal security audit. Loopback only by default. User discovery and conversation coordination are Week 4; direct P2P, peer key exchange, protected chat and migration remain future work. READY currently means authenticated and connected, not a complete availability state machine.
+
+## Week 4 — User discovery and coordination
+
+Week 3 authentication and protected control frames are unchanged. After login, use:
+
+- `users`: list other authenticated users and availability.
+- `chat bob`: invite Bob (both users reserved while pending).
+- `accept alice` / `reject alice`: respond to Alice's invitation.
+- `end`: cancel a pending invitation or end a coordinated session.
+- `ping hello`: test protected control communication.
+- `quit`: disconnect and release reservations/session state.
+
+Both users receive the same UUID on acceptance. Multiple disjoint pairs are supported. No peer sockets, tickets, peer authentication or chat payloads are implemented yet. State is in memory. Pending invitations do not expire automatically; use `end`. Server writes are serialized under a global lock for ordering, so a slow reader can stall other users; suitable for local demonstration only. Week 3 server-trust and course-specific cryptography limitations remain. Do not commit private keys. Next: Week 5 direct peer connectivity, endpoint coordination and ticket integration as required by the proposal.
+
+Run `python -m unittest discover -s tests -v` for Week 3 regression and Week 4 integration tests. For manual testing, start server and Alice/Bob as before, run `users`, invite Bob, reject, invite again, accept, verify matching IDs, then `end` and verify availability. Try disconnecting during a pending invitation or session. Generate additional users before starting the server to test simultaneous pairs.
