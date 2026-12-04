@@ -1,178 +1,59 @@
-# Secure Instant Messaging Application
-## Project Status and Development Handover
+# Secure IM — Week 3
 
-**Current Stage:** Week 2 – Networking and Communication Handling  
-**Project Status:** In Development  
-**Reference Document:** Secure IM App Development Roadmap
+Course prototype: RSA client authentication and protected Client–Server control channel. Builds on Week 2 length-prefixed JSON, threaded server and independent client receiver. No passwords, TLS, CA or conventional symmetric cipher are used, per the proposal.
 
-## 1. Project Overview
+## Setup (from project root)
 
-The Secure Instant Messaging (Secure IM) application is a Python-based messaging application designed to establish secure peer-to-peer communication between authenticated users.
+Python 3.10+ recommended. In Windows PowerShell or another terminal:
 
-The Server will be responsible for authentication, user discovery, and conversation coordination, while Clients will establish direct, secure connections with one another for exchanging messages.
-
-The project is currently in its foundational development stage, focusing on establishing reliable network communication before implementing authentication and cryptographic mechanisms.
-
-## 2. Current Project Structure
-
-```text
-secure_im/
-├── client/
-│   ├── __init__.py
-│   └── client.py
-├── server/
-│   ├── __init__.py
-│   └── server.py
-├── common/
-│   ├── __init__.py
-│   └── protocol.py
-└── README.md
-```
-
-| File | Description |
-|---|---|
-| `client.py` | Handles Client connections, user input, and incoming messages. |
-| `server.py` | Manages Client connections and processes incoming requests. |
-| `protocol.py` | Provides shared functions for sending and receiving structured messages. |
-| `README.md` | Contains project setup and execution instructions. |
-
-## 3. Implemented Features
-
-### Week 1 – Project Foundation
-
-- Established the initial project structure.
-- Implemented basic TCP socket communication between the Server and Client.
-- Implemented multi-client support through Server-side threading.
-- Established a shared JSON-based communication protocol.
-- Implemented length-prefixed message framing to ensure complete messages are received over TCP.
-- Implemented basic request and response handling using ping, pong, and echo messages.
-
-### Week 2 – Networking and Communication Handling
-
-- Implemented a dedicated Client-side receiving thread.
-- Enabled independent sending and receiving of messages.
-- Improved Server-side management of active Client connections.
-- Implemented thread synchronization using `threading.Lock()`.
-- Implemented shared shutdown signals using `threading.Event()`.
-- Introduced explicit disconnect requests and goodbye responses.
-- Improved socket cleanup and connection termination.
-- Improved handling of connection failures and unexpected disconnections.
-- Implemented Server shutdown logic that attempts to close all active Client connections.
-
-## 4. Current Application Capabilities
-
-The current build allows multiple Clients to connect to a central Server simultaneously. Each Client can send messages to the Server and receive responses independently of user input.
-
-The Server maintains a collection of active Client sockets and assigns individual handler threads to process their requests.
-
-### Supported Message Types
-
-| Message Type | Direction | Purpose |
-|---|---|---|
-| `welcome` | Server → Client | Confirms an established connection. |
-| `ping` | Client → Server | Tests communication. |
-| `pong` | Server → Client | Responds to a ping request. |
-| `echo` | Server → Client | Returns an unrecognized message. |
-| `disconnect` | Client → Server | Requests connection termination. |
-| `goodbye` | Server → Client | Acknowledges a disconnect request. |
-
-These message types are primarily intended for testing the networking foundation and will be expanded as development progresses.
-
-## 5. Features Yet to Be Implemented
-
-The following development stages correspond to the Secure IM App Development Roadmap.
-
-| Week | Development Stage | Status |
-|---|---|---|
-| 1 | Project foundation and architecture | Implemented |
-| 2 | Networking and communication handling | Implemented |
-| 3 | Authentication and control channel | Next |
-| 4 | User discovery and conversation coordination | Pending |
-| 5 | Direct Client-to-Client communication | Pending |
-| 6 | Cryptographic session establishment | Pending |
-| 7 | Secure message exchange | Pending |
-| 8 | Session termination and endpoint migration | Pending |
-| 9 | Integration, security testing, and demonstration | Pending |
-
-## 6. Next Development Stage – Week 3
-
-The next development stage will focus on implementing user authentication and establishing the Server's role as the central authentication authority.
-
-### Planned Tasks
-
-- Establish a user identity and credential management mechanism.
-- Implement Client authentication requests.
-- Implement Server-side credential verification.
-- Introduce authentication-related message types.
-- Maintain authenticated Client session states.
-- Restrict protected Server operations to authenticated Clients.
-- Establish the secure control channel according to the project requirements.
-- Test successful and unsuccessful authentication attempts.
-- Ensure authenticated session information is cleaned up upon disconnection.
-
-The existing networking architecture should be retained and extended to support these functionalities.
-
-## 7. Running the Current Build
-
-Ensure Python is installed and open a terminal in the project's root directory.
-
-**Start the Server:**
-
-```bash
+```sh
+python -m pip install -r requirements.txt
+python generate_keys.py alice bob
 python -m server.server
 ```
 
-**Start a Client in a separate terminal:**
+In two additional terminals, from the same root:
 
-```bash
-python -m client.client
+```sh
+python -m client.client alice
+python -m client.client bob
 ```
 
-Additional Clients can be launched by executing the same Client command in separate terminals.
+Type a message to send a protected ping and receive a protected pong. Type `quit` to request a protected disconnect and wait up to three seconds for goodbye. Stop the server with Ctrl+C. Run a second Alice client to test duplicate-login rejection. Credentials are generated locally, not included in this archive. Restart the server after provisioning additional users. Never share private keys; only copy the relevant public keys to the server and each user's own private key to their client. The local demo uses one directory for convenience; the server code only loads public keys. Private PEMs are unencrypted for the lab; protect them with OS permissions (especially on Windows). Both key directories are ignored by Git.
 
-The current configuration uses:
+## What changed
 
-- Host: `127.0.0.1`
-- Port: `65432`
-- Transport protocol: TCP
-- Message format: Length-prefixed JSON
+- `common/protocol.py`: unchanged Week 2 TCP framing.
+- `common/crypto.py`: fixed 2048-bit MODP DH group, RSA-PSS signatures, fresh nonces, transcript-bound HMAC key derivation, directional encryption/MAC keys, HMAC counter-mode XOR encryption and encrypt-then-MAC frames. Header binds identity, direction, channel ID, sequence, IV and epoch (zero for control channel).
+- `common/auth.py`: auth_init, auth_challenge, auth_proof, protected auth_success. Client signs both nonces, both shares and identity. Handshake is synchronous before the receiver thread starts, so only one reader owns the socket at a time.
+- `server/users.py`: public-key registry and locked authenticated-user map; duplicate logins rejected.
+- `server/server.py`: requires authentication before processing protected requests, cleans up sockets and identity records.
+- `client/client.py`: loads private credential, authenticates, then uses the Week 2 independent receiver thread with protected frames.
+- `generate_keys.py`: local pre-provisioning, refuses overwrites.
 
-No external Python libraries are required for the current build.
+## Tests
 
-## 8. Testing and Verification
+```sh
+python -m unittest discover -s tests -v
+```
 
-The following tests should be performed before introducing Week 3 functionality.
+Tests exercise the real server handler over socket pairs: two users, valid login, duplicate login, wrong key, unknown user, protected ping/pong, disconnect/relogin, plaintext rejection, tampering, reflection, replay and out-of-order frames. Also manually run the TCP CLI commands above.
 
-- [ ] Server starts successfully.
-- [ ] Client connects successfully.
-- [ ] Multiple Clients connect simultaneously.
-- [ ] Clients receive responses independently of user input.
-- [ ] Ping and pong messages are exchanged correctly.
-- [ ] Client disconnect requests are processed.
-- [ ] Unexpected Client disconnections are handled.
-- [ ] Server shutdown closes active connections.
-- [ ] Connection errors do not crash the entire Server.
+## Limitations and next steps
 
-## 9. Current Limitations and Known Issues
+This is an educational protocol, not production cryptography. The proposal assumes the legitimate server; no independent server identity verification is implemented, so server impersonation remains possible. Handshake sockets have a 15-second per-operation timeout; authenticated idle sockets have no timeout or heartbeat. Blocking console input may require Enter after a remote disconnect. Invalid frames close the connection; pre-auth failures generally close without detailed client errors. No resource-exhaustion hardening or formal security audit. Loopback only by default. User discovery and conversation coordination are Week 4; direct P2P, peer key exchange, protected chat and migration remain future work. READY currently means authenticated and connected, not a complete availability state machine.
 
-- User authentication has not yet been implemented.
-- Network communication is not yet encrypted.
-- Clients cannot communicate directly with one another.
-- User discovery and conversation requests are not yet supported.
-- Cryptographic key exchange and session management are not yet implemented.
-- The application currently operates through a command-line interface.
-- The default network configuration only supports local-machine testing.
-- The Client does not guarantee receipt of the goodbye response before closing its socket.
-- The Client's blocking keyboard input may delay program termination after detecting a Server disconnection.
+## Week 4 — User discovery and coordination
 
-The current build should be considered a networking prototype rather than a fully functional secure messaging application.
+Week 3 authentication and protected control frames are unchanged. After login, use:
 
-## 10. Development Handover Notes
+- `users`: list other authenticated users and availability.
+- `chat bob`: invite Bob (both users reserved while pending).
+- `accept alice` / `reject alice`: respond to Alice's invitation.
+- `end`: cancel a pending invitation or end a coordinated session.
+- `ping hello`: test protected control communication.
+- `quit`: disconnect and release reservations/session state.
 
-Future development should build upon the existing Server, Client, and shared protocol modules rather than replacing the established networking architecture unnecessarily.
+Both users receive the same UUID on acceptance. Multiple disjoint pairs are supported. No peer sockets, tickets, peer authentication or chat payloads are implemented yet. State is in memory. Pending invitations do not expire automatically; use `end`. Server writes are serialized under a global lock for ordering, so a slow reader can stall other users; suitable for local demonstration only. Week 3 server-trust and course-specific cryptography limitations remain. Do not commit private keys. Next: Week 5 direct peer connectivity, endpoint coordination and ticket integration as required by the proposal.
 
-New functionality should be implemented incrementally, tested independently, and integrated with the existing codebase.
-
-Team members should refer to the **Secure IM App Development Roadmap** for the overall development timeline, architectural direction, and subsequent implementation stages.
-
-This document should be updated at the completion of each development week to reflect newly implemented features, outstanding tasks, and known issues.
+Run `python -m unittest discover -s tests -v` for Week 3 regression and Week 4 integration tests. For manual testing, start server and Alice/Bob as before, run `users`, invite Bob, reject, invite again, accept, verify matching IDs, then `end` and verify availability. Try disconnecting during a pending invitation or session. Generate additional users before starting the server to test simultaneous pairs.
