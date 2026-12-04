@@ -1,78 +1,51 @@
+import argparse
 import socket
 import threading
+from pathlib import Path
+from cryptography.hazmat.primitives import serialization
+from common.auth import client_auth
 from common.protocol import send_message, receive_message
+HOST='127.0.0.1'; PORT=65432
+ROOT=Path(__file__).resolve().parents[1]
 
-HOST = "127.0.0.1"
-PORT = 65432
-stop_event = threading.Event()
-
-def listen_for_server(sock):
-    """Receive messages independently of the user's input."""
+def listen_for_server(sock,channel,stop):
     try:
-        while not stop_event.is_set():
-            message = receive_message(sock)
-            if message is None:
-                print("\n[!] Server connection closed.")
-                stop_event.set()
-                break
-            message_type = message.get("type")
-            payload = message.get("payload", {})
-            if message_type == "welcome":
-                print(f"[*] {payload.get('message', 'Connected.')}")
-            elif message_type == "pong":
-                print(f"\n[Server] Pong: {payload}")
-            elif message_type == "echo":
-                print(f"\n[Server] Echo: {payload}")
-            elif message_type == "goodbye":
-                print(f"\n[Server] {payload.get('message', 'Goodbye.')}")
-            else:
-                print(f"\n[Server] Received: {message}")
-    except (ConnectionError, OSError) as error:
-        if not stop_event.is_set():
-            print(f"\n[!] Receive error: {error}")
-    except Exception as error:
-        if not stop_event.is_set():
-            print(f"\n[!] Unexpected receive error: {error}")
+        while not stop.is_set():
+            frame=receive_message(sock)
+            if frame is None: break
+            message=channel.open(frame)
+            print(f'\n[Server] {message}',flush=True)
+            if message.get('type')=='goodbye': break
+    except Exception as exc: print(f'\n[!] Receive failed: {exc}')
     finally:
-        stop_event.set()
+        stop.set()
+        print('\n[*] Connection ended. Press Enter if prompted.')
 
-def start_client():
-    client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+def start_client(user):
+    stop=threading.Event()
     try:
-        client_socket.connect((HOST, PORT))
-        print(f"[*] Connected to {HOST}:{PORT}")
-        receiver = threading.Thread(target=listen_for_server, args=(client_socket,), daemon=True)
-        receiver.start()
-        while not stop_event.is_set():
+        if not user.isascii() or not user.isalnum(): raise ValueError('Invalid user ID')
+        key=serialization.load_pem_private_key((ROOT/'keys/private'/f'{user}.pem').read_bytes(),password=None)
+        with socket.create_connection((HOST,PORT),timeout=15) as sock:
+            channel=client_auth(sock,user,key)
+            sock.settimeout(None)
+            print(f'[*] Authenticated as {user}; READY')
+            receiver=threading.Thread(target=listen_for_server,args=(sock,channel,stop),daemon=True); receiver.start()
             try:
-                text = input("Message (or 'quit'): ")
-            except (EOFError, KeyboardInterrupt):
-                text = "quit"
-            if stop_event.is_set():
-                break
-            if text.lower() == "quit":
-                try:
-                    send_message(client_socket, {"type": "disconnect", "payload": {}})
-                except OSError:
-                    pass
-                break
-            try:
-                send_message(client_socket, {"type": "ping", "payload": {"text": text}})
-            except (ConnectionError, OSError) as error:
-                print(f"[!] Could not send message: {error}")
-                break
-    except ConnectionRefusedError:
-        print("[!] Server unavailable. Please ensure it is running.")
-    except OSError as error:
-        print(f"[!] Networking error: {error}")
-    finally:
-        stop_event.set()
-        try:
-            client_socket.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        client_socket.close()
-        print("[*] Client closed.")
-
-if __name__ == "__main__":
-    start_client()
+                while not stop.is_set():
+                    try: text=input('Message (or quit): ')
+                    except (EOFError,KeyboardInterrupt): text='quit'
+                    if stop.is_set(): break
+                    quitting=text.lower()=='quit'
+                    message={'type':'disconnect','payload':{}} if quitting else {'type':'ping','payload':{'text':text}}
+                    send_message(sock,channel.seal(message))
+                    if quitting:
+                        stop.wait(3); break
+            finally:
+                stop.set()
+                try: sock.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+                receiver.join(timeout=2)
+    except Exception as exc: print(f'[!] Connection/authentication failed: {exc}')
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(); parser.add_argument('user'); start_client(parser.parse_args().user)
