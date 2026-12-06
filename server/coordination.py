@@ -1,5 +1,5 @@
 """In-memory conversation state. All methods called under Users.lock."""
-from uuid import uuid4
+import random
 
 class Coordination:
     def __init__(self):
@@ -29,10 +29,15 @@ class Coordination:
             if not isinstance(peer, str) or self.pending.get(user) != peer: return error('No matching invitation')
             del self.pending[user]
             if kind == 'reject': return [event(user, 'request_rejected', user=peer), event(peer, 'request_rejected', user=user)]
-            sid = str(uuid4())
+            sid = random.randbytes(16).hex()
+            host = payload.get('host')
+            port = payload.get('port')
             self.sessions[user] = (sid, peer)
             self.sessions[peer] = (sid, user)
-            return [event(user, 'session_started', user=peer, session_id=sid), event(peer, 'session_started', user=user, session_id=sid)]
+            return [
+                event(user, 'session_started', user=peer, session_id=sid, role='listener'),
+                event(peer, 'session_started', user=user, session_id=sid, role='initiator', host=host, port=port),
+            ]
         if kind == 'end':
             events = self.cleanup(user)
             return events + [event(user, 'ended', message='Conversation or invitation cleared')] if events else error('No active conversation or invitation')

@@ -3,7 +3,7 @@ import base64
 import hashlib
 import hmac
 import json
-import secrets
+import random
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dh, padding
 
@@ -27,7 +27,7 @@ def canonical(obj):
 def b64(data): return base64.b64encode(data).decode('ascii')
 def unb64(data): return base64.b64decode(data, validate=True)
 def mac(key, data): return hmac.digest(key, data, 'sha256')
-def nonce(): return b64(secrets.token_bytes(32))
+def nonce(): return b64(random.randbytes(32))
 def ephemeral(): return PARAMS.parameters().generate_private_key()
 def share(key): return format(key.public_key().public_numbers().y, 'x')
 def shared(key, value):
@@ -42,11 +42,12 @@ def pss(): return padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=32)
 def sign(key, data): return b64(key.sign(data,pss(),hashes.SHA256()))
 def verify(key, signature, data): key.verify(unb64(signature),data,pss(),hashes.SHA256())
 
-def derive(secret, context):
+def derive(secret, context, domain='secure-im-control-v1', roles=('c2s', 's2c')):
     # HKDF extract/expand (one SHA-256 block per distinct label).
     salt = hashlib.sha256(context).digest()
-    prk = mac(salt,secret)
-    return {label:mac(prk,b'secure-im-control-v1/'+label.encode()+b'\x01') for label in ('c2s-enc','c2s-mac','s2c-enc','s2c-mac')}
+    prk = mac(salt, secret)
+    labels = (f'{roles[0]}-enc', f'{roles[0]}-mac', f'{roles[1]}-enc', f'{roles[1]}-mac')
+    return {label: mac(prk, f'{domain}/{label}'.encode() + b'\x01') for label in labels}
 
 def xor_stream(key, header, data):
     prefix = b'stream-v1\x00'+canonical(header)
@@ -58,25 +59,47 @@ def xor_stream(key, header, data):
 
 class Channel:
     """One writer and one reader per endpoint; independent directional counters."""
-    def __init__(self, secret, context, user, server=False):
-        self.keys=derive(secret,context)
-        self.sid=hashlib.sha256(context).hexdigest()
-        self.user=user
-        self.tx,self.rx=('s2c','c2s') if server else ('c2s','s2c')
-        self.send_seq=self.recv_seq=1
+    def __init__(self, secret, context, user, server=False, domain='secure-im-control-v1', roles=('c2s', 's2c'), sid=None):
+        self.keys = derive(secret, context, domain=domain, roles=roles)
+        self.sid = sid if sid is not None else hashlib.sha256(context).hexdigest()
+        self.user = user
+        self.tx, self.rx = (roles[1], roles[0]) if server else (roles[0], roles[1])
+        self.epoch = 0
+        self.send_seq = self.recv_seq = 1
+
+    def advance_epoch(self):
+        """Increment MTD epoch and reset per-epoch sequence counters."""
+        self.epoch += 1
+        self.send_seq = 1
+        self.recv_seq = 1
+
     def seal(self, message):
-        header={'session':self.sid,'user':self.user,'direction':self.tx,'seq':self.send_seq,'epoch':0,'iv':nonce()}
-        ciphertext=b64(xor_stream(self.keys[self.tx+'-enc'],header,canonical(message)))
-        body={'header':header,'ciphertext':ciphertext}
-        frame={'type':'protected',**body,'tag':b64(mac(self.keys[self.tx+'-mac'],canonical(body)))}
-        self.send_seq+=1
+        header = {'session': self.sid, 'user': self.user, 'direction': self.tx, 'seq': self.send_seq, 'epoch': self.epoch, 'iv': nonce()}
+        ciphertext = b64(xor_stream(self.keys[self.tx + '-enc'], header, canonical(message)))
+        body = {'header': header, 'ciphertext': ciphertext}
+        frame = {'type': 'protected', **body, 'tag': b64(mac(self.keys[self.tx + '-mac'], canonical(body)))}
+        self.send_seq += 1
         return frame
+
     def open(self, frame):
-        if set(frame)!={'type','header','ciphertext','tag'} or frame['type']!='protected': raise ValueError('Expected protected frame')
-        header=frame['header']; body={'header':header,'ciphertext':frame['ciphertext']}
-        if not hmac.compare_digest(mac(self.keys[self.rx+'-mac'],canonical(body)),unb64(frame['tag'])): raise ValueError('Invalid MAC')
-        if set(header)!={'session','user','direction','seq','epoch','iv'} or header['session']!=self.sid or header['user']!=self.user or header['direction']!=self.rx or type(header['seq']) is not int or header['seq']!=self.recv_seq or header['epoch']!=0 or len(unb64(header['iv']))!=32: raise ValueError('Invalid context or sequence')
-        msg=json.loads(xor_stream(self.keys[self.rx+'-enc'],header,unb64(frame['ciphertext'])))
-        if not isinstance(msg,dict): raise ValueError('Invalid payload')
-        self.recv_seq+=1
+        if set(frame) != {'type', 'header', 'ciphertext', 'tag'} or frame['type'] != 'protected':
+            raise ValueError('Expected protected frame')
+        header = frame['header']
+        body = {'header': header, 'ciphertext': frame['ciphertext']}
+        if not hmac.compare_digest(mac(self.keys[self.rx + '-mac'], canonical(body)), unb64(frame['tag'])):
+            raise ValueError('Invalid MAC')
+        if (set(header) != {'session', 'user', 'direction', 'seq', 'epoch', 'iv'}
+                or header['session'] != self.sid
+                or header['user'] != self.user
+                or header['direction'] != self.rx
+                or type(header['seq']) is not int
+                or header['seq'] != self.recv_seq
+                or type(header['epoch']) is not int
+                or header['epoch'] != self.epoch
+                or len(unb64(header['iv'])) != 32):
+            raise ValueError('Invalid context or sequence')
+        msg = json.loads(xor_stream(self.keys[self.rx + '-enc'], header, unb64(frame['ciphertext'])))
+        if not isinstance(msg, dict):
+            raise ValueError('Invalid payload')
+        self.recv_seq += 1
         return msg

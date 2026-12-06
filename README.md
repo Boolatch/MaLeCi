@@ -1,59 +1,111 @@
-# Secure IM — Week 3
+# Secure Instant Messaging with Moving-Target Defense (CS 6349)
 
-Course prototype: RSA client authentication and protected Client–Server control channel. Builds on Week 2 length-prefixed JSON, threaded server and independent client receiver. No passwords, TLS, CA or conventional symmetric cipher are used, per the proposal.
+A Python-based Instant Messaging (IM) application built for **CS 6349: Network Security** (Fall 2026). The system combines a central coordination server with direct, end-to-end secured client-to-client (C2C) messaging and Moving-Target Defense (MTD) for availability protection.
 
-## Setup (from project root)
+## Overview
 
-Python 3.10+ recommended. In Windows PowerShell or another terminal:
+- **Central Server (`server/`):** Authenticates users, tracks online availability, coordinates chat invitations, enforces one active session per user, and issues matching session identifiers (`session_id`). The server **never** relays chat messages and **never** learns client-to-client session keys.
+- **Direct Client-to-Client Chat (`client/`, `common/p2p.py`):** Once a chat is accepted, clients establish a direct TCP connection, perform a mutual RSA-authenticated Diffie-Hellman key exchange bound to the `session_id`, and exchange protected short text messages directly.
+- **Moving-Target Defense (MTD):** Active conversations can migrate to a new ephemeral TCP endpoint—either manually (`migrate`) or automatically when abnormal endpoint activity is detected (3+ unwanted connection attempts within 10 seconds)—while preserving the logical session and cryptographic state. Successor endpoint details are exchanged strictly inside the encrypted C2C channel to reduce tracking.
 
-```sh
+## Security Design Summary
+
+In accordance with project constraints, **no TLS/SSL/SSH, no password authentication, no conventional symmetric/public-key encryption (AES, DES, ChaCha20, RSA encryption), and no CSPRNGs** are used. All security properties are constructed from the permitted building blocks:
+
+- **Authentication:** Pre-provisioned 2048-bit RSA key pairs with RSA-PSS (SHA-256) challenge-response signatures over fresh nonces, DH shares, and identities (both Client-Server and mutual Client-Client).
+- **Key Exchange & Derivation:** Ephemeral 2048-bit MODP Group 14 (RFC 3526) Diffie-Hellman with subgroup validation, followed by HKDF-style HMAC-SHA256 key derivation producing separate directional encryption and MAC keys.
+- **Confidentiality:** Custom HMAC-SHA256 counter-mode XOR keystream encryption bound to the frame header and per-message IV.
+- **Integrity:** Encrypt-then-MAC using HMAC-SHA256 over the canonical header and ciphertext.
+- **Freshness & State:** Monotonic per-direction sequence numbers (`seq`), MTD `epoch` counters, and standard PRNG nonces/IVs (`random.randbytes`). Replayed, reflected, tampered, or out-of-order frames are rejected.
+
+## Project Structure
+
+MaLeCi/
+├── client/
+│   ├── __init__.py
+│   └── client.py          # CLI client, P2P sockets, protected messaging, and MTD
+├── common/
+│   ├── __init__.py
+│   ├── auth.py            # Client-Server authenticated DH handshake
+│   ├── crypto.py          # DH, RSA-PSS, HMAC-XOR cipher, Encrypt-then-MAC Channel
+│   ├── p2p.py             # Mutual Client-to-Client authenticated DH handshake
+│   └── protocol.py        # 4-byte length-prefixed JSON TCP framing
+├── server/
+│   ├── __init__.py
+│   ├── coordination.py    # User discovery, invitations, session IDs, endpoint handoff
+│   ├── server.py          # Multi-threaded TCP server
+│   └── users.py           # Public-key registry and active session/channel management
+├── tests/
+│   ├── test_week3.py      # C2S auth, replay, tamper, reflection, and frame tests
+│   ├── test_week4.py      # Multi-pair coordination and disconnect cleanup tests
+│   └── test_week8_demo.py # C2C mutual auth, impersonation, and manual/auto MTD tests
+├── generate_keys.py       # Local RSA-2048 key provisioning script
+├── requirements.txt       # Python dependencies
+└── README.md
+
+## Setup & Installation
+
+Python 3.10+ is recommended. From the project root (`MaLeCi/`):
+
 python -m pip install -r requirements.txt
-python generate_keys.py alice bob
+python generate_keys.py alice bob charlie dave
+
+> **Note:** `generate_keys.py` creates `keys/public/<user>.pem` and `keys/private/<user>.pem` and refuses to overwrite existing keys. Restart the server after provisioning new users.
+
+## Running the Application
+
+1. **Start the Server** (Terminal 1):
 python -m server.server
-```
 
-In two additional terminals, from the same root:
+The server listens on `127.0.0.1:65432` by default.
 
-```sh
+2. **Start Clients** (Terminals 2 & 3):
 python -m client.client alice
 python -m client.client bob
-```
 
-Type a message to send a protected ping and receive a protected pong. Type `quit` to request a protected disconnect and wait up to three seconds for goodbye. Stop the server with Ctrl+C. Run a second Alice client to test duplicate-login rejection. Credentials are generated locally, not included in this archive. Restart the server after provisioning additional users. Never share private keys; only copy the relevant public keys to the server and each user's own private key to their client. The local demo uses one directory for convenience; the server code only loads public keys. Private PEMs are unencrypted for the lab; protect them with OS permissions (especially on Windows). Both key directories are ignored by Git.
+### Client Commands
 
-## What changed
+| Command | Description |
+| --- | --- |
+| `users` | List other authenticated users and their status (`available` / `busy`). |
+| `chat <user>` | Send a chat invitation to `<user>`. |
+| `accept <user>` | Accept `<user>`'s invitation, open an ephemeral P2P listener, and establish a direct secure chat. |
+| `reject <user>` | Reject `<user>`'s pending invitation. |
+| `msg <text>` | Send an encrypted, integrity-protected direct message to the current peer (no server relay). |
+| `migrate` | Manually trigger Moving-Target Defense migration to a new ephemeral endpoint (`epoch + 1`). |
+| `end` | Gracefully terminate the active chat or cancel a pending invitation. |
+| `ping <text>` | Send a protected ping over the Client-Server control channel. |
+| `quit` | Cleanly close any active chat and disconnect from the server. |
+| `help` | Display the list of available commands. |
 
-- `common/protocol.py`: unchanged Week 2 TCP framing.
-- `common/crypto.py`: fixed 2048-bit MODP DH group, RSA-PSS signatures, fresh nonces, transcript-bound HMAC key derivation, directional encryption/MAC keys, HMAC counter-mode XOR encryption and encrypt-then-MAC frames. Header binds identity, direction, channel ID, sequence, IV and epoch (zero for control channel).
-- `common/auth.py`: auth_init, auth_challenge, auth_proof, protected auth_success. Client signs both nonces, both shares and identity. Handshake is synchronous before the receiver thread starts, so only one reader owns the socket at a time.
-- `server/users.py`: public-key registry and locked authenticated-user map; duplicate logins rejected.
-- `server/server.py`: requires authentication before processing protected requests, cleans up sockets and identity records.
-- `client/client.py`: loads private credential, authenticates, then uses the Week 2 independent receiver thread with protected frames.
-- `generate_keys.py`: local pre-provisioning, refuses overwrites.
+## Running Automated Tests
 
-## Tests
+Run the full regression, security, and MTD test suite:
 
-```sh
 python -m unittest discover -s tests -v
-```
 
-Tests exercise the real server handler over socket pairs: two users, valid login, duplicate login, wrong key, unknown user, protected ping/pong, disconnect/relogin, plaintext rejection, tampering, reflection, replay and out-of-order frames. Also manually run the TCP CLI commands above.
+This verifies:
 
-## Limitations and next steps
+1. Valid C2S login, duplicate-login rejection, wrong-key/unknown-user rejection, plaintext rejection, tampering, reflection, replay, and out-of-order frames (`test_week3.py`).
+2. User discovery, chat invites/rejections/acceptances, concurrent disjoint chat pairs, and disconnect cleanup (`test_week4.py`).
+3. Direct C2C mutual authenticated DH, peer impersonation rejection, C2C confidentiality/integrity/freshness, manual MTD migration, risk-responsive auto-migration under abnormal traffic, and old-endpoint retirement (`test_week8_demo.py`).
 
-This is an educational protocol, not production cryptography. The proposal assumes the legitimate server; no independent server identity verification is implemented, so server impersonation remains possible. Handshake sockets have a 15-second per-operation timeout; authenticated idle sockets have no timeout or heartbeat. Blocking console input may require Enter after a remote disconnect. Invalid frames close the connection; pre-auth failures generally close without detailed client errors. No resource-exhaustion hardening or formal security audit. Loopback only by default. User discovery and conversation coordination are Week 4; direct P2P, peer key exchange, protected chat and migration remain future work. READY currently means authenticated and connected, not a complete availability state machine.
+## Manual MTD Demonstration
 
-## Week 4 — User discovery and coordination
+1. Start the server, `alice`, and `bob`, then run `chat bob` (Alice) and `accept alice` (Bob).
+2. Exchange messages with `msg <text>` and confirm the server console prints no chat traffic.
+3. Run `migrate` on either client to move the active session to a new port (`epoch 1`) and continue chatting. Note the new active endpoint port `<PORT>` printed by the migrating client.
+4. **Normal Activity (No Migration):** In a separate terminal, send a single probe below the threshold (3 connections in 10s):
+python -c "import socket; s=socket.create_connection(('127.0.0.1', <PORT>)); s.close()"
 
-Week 3 authentication and protected control frames are unchanged. After login, use:
+The client logs `(1/3 in 10s)` and does not migrate.
+5. **Abnormal Activity (Auto-Migration):** Send 3 rapid unwanted connections:
+python -c "import socket; [socket.create_connection(('127.0.0.1', <PORT>)).close() for _ in range(3)]"
 
-- `users`: list other authenticated users and availability.
-- `chat bob`: invite Bob (both users reserved while pending).
-- `accept alice` / `reject alice`: respond to Alice's invitation.
-- `end`: cancel a pending invitation or end a coordinated session.
-- `ping hello`: test protected control communication.
-- `quit`: disconnect and release reservations/session state.
+The client automatically migrates to a fresh port (`epoch 2`), retires `<PORT>`, and preserves the active encrypted chat.
 
-Both users receive the same UUID on acceptance. Multiple disjoint pairs are supported. No peer sockets, tickets, peer authentication or chat payloads are implemented yet. State is in memory. Pending invitations do not expire automatically; use `end`. Server writes are serialized under a global lock for ordering, so a slow reader can stall other users; suitable for local demonstration only. Week 3 server-trust and course-specific cryptography limitations remain. Do not commit private keys. Next: Week 5 direct peer connectivity, endpoint coordination and ticket integration as required by the proposal.
+## Scope & Limitations
 
-Run `python -m unittest discover -s tests -v` for Week 3 regression and Week 4 integration tests. For manual testing, start server and Alice/Bob as before, run `users`, invite Bob, reject, invite again, accept, verify matching IDs, then `end` and verify availability. Try disconnecting during a pending invitation or session. Generate additional users before starting the server to test simultaneous pairs.
+* Designed as an educational network security prototype for local/loopback demonstration (`127.0.0.1`).
+* Per project specifications, clients assume they are connecting to the legitimate server (no CA/PKI or server certificate verification).
+* NAT traversal, Internet-wide mobility, and defenses against global on-path traffic analysis or host-level bandwidth saturation are outside project scope.
